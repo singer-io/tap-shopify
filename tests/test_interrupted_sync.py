@@ -86,13 +86,21 @@ class InterruptedSyncTest(BaseTapTest):
         completed_streams = stream_groups.get('completed')
         yet_to_be_synced_streams = stream_groups.get('yet_to_be_synced')
 
+        transactions_state = dict(first_sync_state.get('bookmarks').get('transactions') or {})
+        if currently_syncing_stream == 'transactions' and 'createdAt' in transactions_state:
+            # The first sync's state is a *completed* one: order_updated_at already sits at its
+            # sync end, so a resume from it has no order windows left and emits nothing. A truly
+            # interrupted sync stops before its last window completes, so order_updated_at lags
+            # behind; rewind it to createdAt so the resumed sync has windows left to fetch.
+            transactions_state['order_updated_at'] = transactions_state['createdAt']
+
         base_state = {'bookmarks':
                      {'currently_sync_stream': currently_syncing_stream,
                       'customers': first_sync_state.get('bookmarks').get('customers'),
                       'orders': first_sync_state.get('bookmarks').get('orders'),
                       'collections': first_sync_state.get('bookmarks').get('collections'),
                       'products': first_sync_state.get('bookmarks').get('products'),
-                      'transactions': first_sync_state.get('bookmarks').get('transactions')
+                      'transactions': transactions_state
                       }}
 
         # remove yet to be synced streams from base state and then set new state
