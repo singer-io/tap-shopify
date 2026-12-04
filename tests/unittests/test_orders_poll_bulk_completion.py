@@ -23,6 +23,7 @@ import urllib.error
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
+from tap_shopify import load_schemas
 from tap_shopify.context import Context
 from tap_shopify.exceptions import ShopifyAPIError
 from tap_shopify.streams.orders import Orders
@@ -56,7 +57,7 @@ def _op_response(status, url=_RESULT_URL):
 def _http_error(code):
     """Create a urllib.error.HTTPError with the given HTTP status code."""
     return urllib.error.HTTPError(
-        url="https://test.myshopify.com/admin/api/2025-07/graphql.json",
+        url="https://test.myshopify.com/admin/api/2026-10/graphql.json",
         code=code,
         msg="Unauthorized" if code == 401 else "Server Error",
         hdrs=MagicMock(get=MagicMock(return_value=None)),
@@ -105,6 +106,36 @@ class TestPollBulkCompletion401Handling(unittest.TestCase):
     # ------------------------------------------------------------------
     # Happy-path baseline
     # ------------------------------------------------------------------
+
+    def test_orders_does_not_request_removed_fulfillment_service_field(self):
+        with self.subTest(source="bulk query"):
+            self.assertFalse(
+                "permitsSkuSharing" in Orders().get_query(),
+                "Orders must not query the removed FulfillmentService.permitsSkuSharing field",
+            )
+        with self.subTest(source="discovery schema"):
+            service_properties = (
+                load_schemas()["orders"]["properties"]["fulfillments"]
+                ["items"]["properties"]["service"]["properties"]
+            )
+            self.assertNotIn("permitsSkuSharing", service_properties)
+
+    @patch("tap_shopify.streams.orders.requests.post")
+    def test_bulk_submission_uses_2026_10(self, mock_post):
+        Context.config["shop"] = "test"
+        mock_post.return_value.json.return_value = {"data": {"bulkOperationRunQuery": {}}}
+
+        result = Orders().submit_bulk_query("{ orders { edges { node { id } } } }")
+
+        self.assertEqual(
+            mock_post.call_args.args[0],
+            "https://test.myshopify.com/admin/api/2026-10/graphql.json",
+        )
+        self.assertEqual(
+            mock_post.call_args.kwargs["headers"]["X-Shopify-Access-Token"],
+            "original_token",
+        )
+        self.assertEqual(result, mock_post.return_value.json.return_value)
 
     @patch("tap_shopify.streams.orders.time")
     @patch("shopify.GraphQL")
