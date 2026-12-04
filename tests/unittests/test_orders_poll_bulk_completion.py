@@ -23,6 +23,7 @@ import urllib.error
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
+from tap_shopify import load_schemas
 from tap_shopify.context import Context
 from tap_shopify.exceptions import ShopifyAPIError
 from tap_shopify.streams.orders import Orders
@@ -105,6 +106,19 @@ class TestPollBulkCompletion401Handling(unittest.TestCase):
     # ------------------------------------------------------------------
     # Happy-path baseline
     # ------------------------------------------------------------------
+
+    def test_orders_does_not_request_removed_fulfillment_service_field(self):
+        with self.subTest(source="bulk query"):
+            self.assertFalse(
+                "permitsSkuSharing" in Orders().get_query(),
+                "Orders must not query the removed FulfillmentService.permitsSkuSharing field",
+            )
+        with self.subTest(source="discovery schema"):
+            service_properties = (
+                load_schemas()["orders"]["properties"]["fulfillments"]
+                ["items"]["properties"]["service"]["properties"]
+            )
+            self.assertNotIn("permitsSkuSharing", service_properties)
 
     @patch("tap_shopify.streams.orders.requests.post")
     def test_bulk_submission_uses_2026_10(self, mock_post):

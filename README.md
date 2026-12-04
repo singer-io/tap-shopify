@@ -79,6 +79,10 @@ All streams use Admin API version `2026-10`, configured by
 `SHOPIFY_API_VERSION` in `tap_shopify/client.py`. Initial sessions, refreshed
 sessions, and direct orders and fulfillment bulk requests share this version.
 
+The orders query and discovery schema no longer include
+`fulfillments[].service.permitsSkuSharing`, which Shopify removed in API version
+`2026-04`. Regenerate saved catalogs to reflect this field removal.
+
 ## Quick Start
 
 1. Install
