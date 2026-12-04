@@ -73,7 +73,11 @@ to the window end only after all merged records and location data are emitted.
 Interrupted windows are replayed, so consumers should deduplicate by `id`.
 Changed selections or date-window sizes discard saved operation state. Expired
 downloads and missing operations clear that state and fail the current run;
-the next run resubmits the window. Other streams keep their existing API version.
+the next run resubmits the window.
+
+All streams use Admin API version `2026-10`, configured by
+`SHOPIFY_API_VERSION` in `tap_shopify/client.py`. Initial sessions, refreshed
+sessions, and direct orders and fulfillment bulk requests share this version.
 
 ## Quick Start
 

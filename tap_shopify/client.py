@@ -4,12 +4,11 @@ import backoff
 import requests
 import shopify
 import singer
-from tap_shopify.streams.base import get_request_timeout
 from tap_shopify.exceptions import ShopifyError
 
 LOGGER = singer.get_logger()
 
-SHOPIFY_API_VERSION = '2025-07'
+SHOPIFY_API_VERSION = '2026-10'
 
 class ShopifyClient:
     """
@@ -102,6 +101,9 @@ class ShopifyClient:
 
     def reinitialize_session(self):
         """Reinitialize the Shopify session with the current access token."""
+        # Stream registration imports this module's API version.
+        from tap_shopify.streams.base import get_request_timeout
+
         session = shopify.Session(self.config['shop'], SHOPIFY_API_VERSION, self.access_token)
         shopify.ShopifyResource.activate_session(session)
 

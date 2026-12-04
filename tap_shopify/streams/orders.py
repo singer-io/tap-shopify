@@ -8,6 +8,7 @@ import requests
 import shopify
 import singer
 from singer import metrics, utils
+from tap_shopify.client import SHOPIFY_API_VERSION
 from tap_shopify.context import Context
 from tap_shopify.streams.base import Stream
 from tap_shopify.exceptions import ShopifyAPIError, BulkOperationInProgressError
@@ -1050,7 +1051,10 @@ class Orders(Stream):
         return f"updated_at:>='{updated_at_min}' AND updated_at:<'{updated_at_max}'"
 
     def submit_bulk_query(self, query_string):
-        url = f"https://{Context.config.get('shop')}.myshopify.com/admin/api/2025-07/graphql.json"
+        url = (
+            f"https://{Context.config.get('shop')}.myshopify.com"
+            f"/admin/api/{SHOPIFY_API_VERSION}/graphql.json"
+        )
         headers = {
             "Content-Type": "application/json",
             "X-Shopify-Access-Token": (
