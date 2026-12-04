@@ -27,7 +27,7 @@ UNSUPPORTED_FIELDS = {"author"}
 def initialize_shopify_client():
     api_key = Context.config.get('access_token') or Context.config.get('api_key')
     shop = Context.config['shop']
-    version = '2025-07'
+    version = '2026-10'
     session = shopify.Session(shop, version, api_key)
     shopify.ShopifyResource.activate_session(session)
 
