@@ -2,6 +2,7 @@
 
 ### 3.15.0
   * Upgrade all streams to Shopify Admin API version `2026-10`, sharing a single version constant across initial sessions, token refreshes, and bulk requests.
+  * Explicitly request grouped orders bulk output so line items and discounts remain associated with the correct parent orders.
   * Remove the unsupported `fulfillments[].service.permitsSkuSharing` field from the orders query and schema. Regenerate saved catalogs to reflect this field removal. [#267](https://github.com/singer-io/tap-shopify/pull/267)
 
 ### 3.14.0

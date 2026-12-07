@@ -23,6 +23,8 @@ import urllib.error
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
+from graphql import parse
+
 from tap_shopify import load_schemas
 from tap_shopify.context import Context
 from tap_shopify.exceptions import ShopifyAPIError
@@ -136,6 +138,22 @@ class TestPollBulkCompletion401Handling(unittest.TestCase):
             "original_token",
         )
         self.assertEqual(result, mock_post.return_value.json.return_value)
+
+    @patch("tap_shopify.streams.orders.requests.post")
+    def test_bulk_submission_requests_grouped_output(self, mock_post):
+        Context.config["shop"] = "test"
+        query = "{ orders { edges { node { id } } } }"
+
+        Orders().submit_bulk_query(query)
+
+        payload = mock_post.call_args.kwargs["json"]
+        mutation = parse(payload["query"])
+        bulk_operation = mutation.definitions[0].selection_set.selections[0]
+        arguments = {argument.name.value: argument.value for argument in bulk_operation.arguments}
+        self.assertIn("groupObjects", arguments)
+        self.assertEqual(arguments["groupObjects"].kind, "boolean_value")
+        self.assertIs(arguments["groupObjects"].value, True)
+        self.assertEqual(payload["variables"], {"query": query})
 
     @patch("tap_shopify.streams.orders.time")
     @patch("shopify.GraphQL")

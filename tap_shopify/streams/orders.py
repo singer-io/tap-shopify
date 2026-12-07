@@ -1064,7 +1064,7 @@ class Orders(Stream):
         operation = {
             "query": """
                 mutation bulkOperationRunQuery($query: String!) {
-                bulkOperationRunQuery(query: $query) {
+                bulkOperationRunQuery(query: $query, groupObjects: true) {
                     bulkOperation {
                     id
                     status
