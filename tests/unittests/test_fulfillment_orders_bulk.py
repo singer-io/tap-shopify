@@ -423,8 +423,64 @@ class TestFulfillmentOrdersBulk(unittest.TestCase):
         with patch("tap_shopify.streams.fulfillment_orders.LOGGER") as logger:
             list(self.stream.get_objects())
         logger.error.assert_called_once()
+        self.assertEqual(logger.error.call_args.args[-1], ["lagged"])
         bookmark = Context.state["bookmarks"]["fulfillment_orders"]
         self.assertEqual(bookmark["updatedAt"], "2026-01-02T00:00:00.000000Z")
+        self.assertNotIn("hold", bookmark)
+
+    def test_hold_stops_the_stream_before_later_windows(self):
+        self.mock_sync()
+        self.mock_missing_in_later_query()
+        self.stream.date_window_size = 1
+        with patch("tap_shopify.streams.fulfillment_orders.utils.now", return_value=(
+            datetime(2026, 1, 3, tzinfo=timezone.utc)
+        )):
+            list(self.stream.get_objects())
+        self.assertEqual(self.stream.submit_bulk_query.call_count, 2)
+        self.assertEqual(Context.state["bookmarks"]["fulfillment_orders"][
+            "updatedAt"], "2026-01-01T02:00:00.000000Z")
+
+    def test_root_updated_exactly_at_window_end_is_skipped_not_held(self):
+        self.mock_sync()
+        self.mock_missing_in_later_query()
+        self.stream.get_current_updated_at.return_value = {
+            "lagged": datetime(2026, 1, 2, tzinfo=timezone.utc),
+        }
+        list(self.stream.get_objects())
+        bookmark = Context.state["bookmarks"]["fulfillment_orders"]
+        self.assertEqual(bookmark["updatedAt"], "2026-01-02T00:00:00.000000Z")
+        self.assertNotIn("hold", bookmark)
+
+    def test_hold_is_clamped_to_window_start_and_stops_after_max_retries(self):
+        Context.state["bookmarks"] = {"fulfillment_orders": {
+            "updatedAt": "2026-01-01T03:00:00.000000Z",
+        }}
+        for run in range(1, MAX_HOLD_RETRIES + 1):
+            self.mock_sync()
+            self.mock_missing_in_later_query()
+            list(self.stream.get_objects())
+            bookmark = Context.state["bookmarks"]["fulfillment_orders"]
+            self.assertEqual(bookmark["updatedAt"], "2026-01-01T03:00:00.000000Z")
+            self.assertEqual(bookmark["hold"], {
+                "held_at": "2026-01-01T03:00:00.000000Z", "retries": run,
+            })
+        self.mock_sync()
+        self.mock_missing_in_later_query()
+        with patch("tap_shopify.streams.fulfillment_orders.LOGGER") as logger:
+            list(self.stream.get_objects())
+        logger.error.assert_called_once()
+        self.assertEqual(Context.state["bookmarks"]["fulfillment_orders"][
+            "updatedAt"], "2026-01-02T00:00:00.000000Z")
+
+    def test_failed_updated_at_lookup_keeps_saved_state_and_bookmark(self):
+        self.mock_sync()
+        self.mock_missing_in_later_query()
+        self.stream.get_current_updated_at.side_effect = ShopifyAPIError("throttled")
+        with self.assertRaises(ShopifyAPIError):
+            list(self.stream.get_objects())
+        bookmark = Context.state["bookmarks"]["fulfillment_orders"]
+        self.assertEqual(len(bookmark["bulk_operation"]["operations"]), 2)
+        self.assertNotIn("updatedAt", bookmark)
         self.assertNotIn("hold", bookmark)
 
     def test_hold_retries_restart_when_held_value_moves(self):

@@ -25,6 +25,7 @@ LOGGER = singer.get_logger()
 MAX_NODES_PER_QUERY = 250
 # How many consecutive runs may hold the bookmark at the same value before moving on.
 MAX_HOLD_RETRIES = 3
+MAX_LOGGED_IDS = 20
 
 UPDATED_AT_QUERY = """query fulfillmentOrdersUpdatedAt($ids: [ID!]!) {
     nodes(ids: $ids) { ... on FulfillmentOrder { id updatedAt } }
@@ -296,7 +297,7 @@ class FulfillmentOrders(Stream):
 
     def get_unconfirmed_departures(self, missing, window_end):
         """
-        Return the updatedAt of orders missing from a later bulk query that did not
+        Return (id, updatedAt) of orders missing from a later bulk query that did not
         provably leave the window (e.g. search index lag or clock skew).
         """
         current = self.get_current_updated_at([record_id for record_id, _ in missing])
@@ -310,9 +311,10 @@ class FulfillmentOrders(Stream):
                     "Skipping fulfillment order %s updated after the window end", record_id,
                 )
             else:
-                unconfirmed.append(
-                    utils.strptime_with_tz(json.loads(payload)[self.replication_key])
-                )
+                unconfirmed.append((
+                    record_id,
+                    utils.strptime_with_tz(json.loads(payload)[self.replication_key]),
+                ))
         return unconfirmed
 
     def _load_bulk_results(self, database, queries, pending):
@@ -394,10 +396,12 @@ class FulfillmentOrders(Stream):
                     self._load_bulk_results(database, queries, pending)
                     # Absent from the first query but present later (e.g. search index lag):
                     # the window start cannot move past them or they would never be fetched.
-                    late_updated_at = [
-                        utils.strptime_with_tz(json.loads(payload)[self.replication_key])
-                        for payload, in database.execute(
-                            "SELECT payload FROM records WHERE late = 1"
+                    mismatched = [
+                        (record_id, utils.strptime_with_tz(
+                            json.loads(payload)[self.replication_key]
+                        ))
+                        for record_id, payload in database.execute(
+                            "SELECT id, payload FROM records WHERE late = 1"
                         )
                     ]
                     # Present in the first query but missing from a later one. Skipping is only
@@ -408,7 +412,7 @@ class FulfillmentOrders(Stream):
                         (len(queries),),
                     ).fetchall()
                     if missing:
-                        late_updated_at.extend(
+                        mismatched.extend(
                             self.get_unconfirmed_departures(missing, query_end)
                         )
                     for payload, in database.execute(
@@ -419,24 +423,25 @@ class FulfillmentOrders(Stream):
                             record["locationsForMove"] = self.get_locations_for_move(record["id"])
                         yield record
             bookmark.pop("bulk_operation", None)
-            if self.hold_bookmark(bookmark, last_updated_at, query_end, late_updated_at):
+            if self.hold_bookmark(bookmark, last_updated_at, query_end, mismatched):
                 return
             bookmark.pop("hold", None)
             self.update_bookmark(utils.strftime(query_end))
             last_updated_at = query_end
             pending = None
 
-    def hold_bookmark(self, bookmark, last_updated_at, query_end, mismatched_updated_at):
+    def hold_bookmark(self, bookmark, last_updated_at, query_end, mismatched):
         """
         Hold the bookmark at the earliest mismatched order so the next run fetches it again.
         Returns False when nothing needs holding or the same hold repeated too often.
         Orders updated after the held bookmark are emitted again on the next run, so targets
         must upsert on the primary key (at-least-once delivery).
         """
-        if not mismatched_updated_at:
+        if not mismatched:
             return False
         # An order updated past query_end needs no hold; the next window covers it.
-        hold_at = min(query_end, max(last_updated_at, min(mismatched_updated_at)))
+        earliest = min(updated_at for _, updated_at in mismatched)
+        hold_at = min(query_end, max(last_updated_at, earliest))
         if hold_at >= query_end:
             return False
         held_at = utils.strftime(hold_at)
@@ -447,14 +452,16 @@ class FulfillmentOrders(Stream):
         if retries > MAX_HOLD_RETRIES:
             LOGGER.error(
                 "%s fulfillment orders still mismatched between bulk queries after %s "
-                "runs holding the bookmark at %s; advancing past them",
-                len(mismatched_updated_at), MAX_HOLD_RETRIES, held_at,
+                "runs holding the bookmark at %s; advancing past them and they will not "
+                "be synced until updated again (first %s ids: %s)",
+                len(mismatched), MAX_HOLD_RETRIES, held_at, MAX_LOGGED_IDS,
+                sorted(record_id for record_id, _ in mismatched)[:MAX_LOGGED_IDS],
             )
             return False
         LOGGER.warning(
             "%s fulfillment orders were missing from some bulk queries; "
             "holding the bookmark so the next run fetches them again (%s/%s)",
-            len(mismatched_updated_at), retries, MAX_HOLD_RETRIES,
+            len(mismatched), retries, MAX_HOLD_RETRIES,
         )
         bookmark["hold"] = {"held_at": held_at, "retries": retries}
         self.update_bookmark(held_at)
