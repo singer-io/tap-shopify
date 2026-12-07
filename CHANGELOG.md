@@ -1,5 +1,9 @@
 # Changelog
 
+### 3.15.0
+  * Upgrade all streams to Shopify Admin API version `2026-10`, sharing a single version constant across initial sessions, token refreshes, and bulk requests.
+  * Remove the unsupported `fulfillments[].service.permitsSkuSharing` field from the orders query and schema. Regenerate saved catalogs to reflect this field removal. [#267](https://github.com/singer-io/tap-shopify/pull/267)
+
 ### 3.14.0
   * Add `refundShippingLines` to `order_refunds`, fetched with a separate `nodes(ids:)` query to keep the refunds query under Shopify's 1000-point cost limit [#261](https://github.com/singer-io/tap-shopify/pull/261)
 
