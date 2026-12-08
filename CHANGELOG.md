@@ -1,5 +1,8 @@
 # Changelog
 
+### 3.15.0
+  * Add new fields in `orders` schema specific to `customerJourneySummary` and orders `fulfillments` [#265](https://github.com/singer-io/tap-shopify/pull/265)
+
 ### 3.14.0
   * Add `refundShippingLines` to `order_refunds`, fetched with a separate `nodes(ids:)` query to keep the refunds query under Shopify's 1000-point cost limit [#261](https://github.com/singer-io/tap-shopify/pull/261)
 
