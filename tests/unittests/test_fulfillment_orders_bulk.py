@@ -192,7 +192,11 @@ class TestFulfillmentOrdersBulk(unittest.TestCase):
             client.refresh_token.assert_called_once()
             client.reinitialize_session.assert_called_once()
         self.assertEqual(Context.config["access_token"], "new")
-        self.assertIn("/2026-10/", mock_post.call_args.args[0])
+        self.assertEqual(mock_post.call_count, 2)
+        for call in mock_post.call_args_list:
+            self.assertEqual(
+                call.args[0], "https://test.myshopify.com/admin/api/2026-10/graphql.json"
+            )
         self.assertEqual(mock_post.call_args.kwargs["headers"]["X-Shopify-Access-Token"], "new")
 
     @patch("tap_shopify.streams.fulfillment_orders.requests.post")
