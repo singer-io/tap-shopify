@@ -26,6 +26,10 @@ MAX_NODES_PER_QUERY = 250
 # How many consecutive runs may hold the bookmark at the same value before moving on.
 MAX_HOLD_RETRIES = 3
 MAX_LOGGED_IDS = 20
+# Keeps each by-id connection page under Shopify's 1000-point query cost limit.
+FULL_RECORD_PAGE_SIZE = 50
+# GraphQL type of the nodes of connections that have connections of their own.
+NESTED_TYPES = {"fulfillments": "Fulfillment"}
 
 UPDATED_AT_QUERY = """query fulfillmentOrdersUpdatedAt($ids: [ID!]!) {
     nodes(ids: $ids) { ... on FulfillmentOrder { id updatedAt } }
@@ -418,13 +422,14 @@ class FulfillmentOrders(Stream):
                     for payload, in database.execute(
                         "SELECT payload FROM records WHERE parts = ?", (len(queries),),
                     ):
-                        record = json.loads(payload)
-                        if "locationsForMove" not in Context.get_unselected_fields(self.name):
-                            record["locationsForMove"] = self.get_locations_for_move(record["id"])
-                        yield record
+                        yield self.add_locations_for_move(json.loads(payload))
             bookmark.pop("bulk_operation", None)
-            if self.hold_bookmark(bookmark, last_updated_at, query_end, mismatched):
+            held, exhausted = self.hold_bookmark(
+                bookmark, last_updated_at, query_end, mismatched,
+            )
+            if held:
                 return
+            yield from self.get_exhausted_records(exhausted)
             bookmark.pop("hold", None)
             self.update_bookmark(utils.strftime(query_end))
             last_updated_at = query_end
@@ -433,31 +438,35 @@ class FulfillmentOrders(Stream):
     def hold_bookmark(self, bookmark, last_updated_at, query_end, mismatched):
         """
         Hold the bookmark at the earliest mismatched order so the next run fetches it again.
-        Returns False when nothing needs holding or the same hold repeated too often.
+        Returns (held, exhausted): exhausted lists the ids of orders that stayed mismatched
+        after MAX_HOLD_RETRIES held runs and must be fetched by id before advancing.
         Orders updated after the held bookmark are emitted again on the next run, so targets
         must upsert on the primary key (at-least-once delivery).
         """
         if not mismatched:
-            return False
+            return False, []
         # An order updated past query_end needs no hold; the next window covers it.
         earliest = min(updated_at for _, updated_at in mismatched)
         hold_at = min(query_end, max(last_updated_at, earliest))
         if hold_at >= query_end:
-            return False
+            return False, []
         held_at = utils.strftime(hold_at)
         previous = bookmark.get("hold") or {}
         retries = 1
         if previous.get("held_at") == held_at:
             retries = previous.get("retries", 0) + 1
         if retries > MAX_HOLD_RETRIES:
-            LOGGER.error(
-                "%s fulfillment orders still mismatched between bulk queries after %s "
-                "runs holding the bookmark at %s; advancing past them and they will not "
-                "be synced until updated again (first %s ids: %s)",
-                len(mismatched), MAX_HOLD_RETRIES, held_at, MAX_LOGGED_IDS,
-                sorted(record_id for record_id, _ in mismatched)[:MAX_LOGGED_IDS],
+            # Orders updated past query_end are covered by the next window.
+            exhausted = sorted(
+                record_id for record_id, updated_at in mismatched if updated_at < query_end
             )
-            return False
+            LOGGER.warning(
+                "%s fulfillment orders still mismatched between bulk queries after %s "
+                "runs holding the bookmark at %s; fetching them by id (first %s ids: %s)",
+                len(exhausted), MAX_HOLD_RETRIES, held_at, MAX_LOGGED_IDS,
+                exhausted[:MAX_LOGGED_IDS],
+            )
+            return False, exhausted
         LOGGER.warning(
             "%s fulfillment orders were missing from some bulk queries; "
             "holding the bookmark so the next run fetches them again (%s/%s)",
@@ -465,7 +474,93 @@ class FulfillmentOrders(Stream):
         )
         bookmark["hold"] = {"held_at": held_at, "retries": retries}
         self.update_bookmark(held_at)
-        return True
+        return True, []
+
+    def add_locations_for_move(self, record):
+        if "locationsForMove" not in Context.get_unselected_fields(self.name):
+            record["locationsForMove"] = self.get_locations_for_move(record["id"])
+        return record
+
+    def get_exhausted_records(self, record_ids):
+        """Emit complete records for orders the bulk queries could not return consistently."""
+        for record_id in record_ids:
+            record = self.get_full_record(record_id)
+            if record is None:
+                LOGGER.warning("Fulfillment order %s no longer exists; skipping", record_id)
+                continue
+            yield self.add_locations_for_move(record)
+
+    @staticmethod
+    def _connection_selection(field):
+        """Return the node selection of a connection field, or None for other fields."""
+        if field.name.value == "locationsForMove" or not field.selection_set:
+            return None
+        for child in field.selection_set.selections:
+            if child.name.value == "nodes":
+                return child.selection_set
+            if child.name.value == "edges":
+                return child.selection_set.selections[0].selection_set
+        return None
+
+    def _plain_fields(self, selections):
+        fields = [
+            field for field in selections
+            if field.name.value != "locationsForMove" and self._connection_selection(field) is None
+        ]
+        printed = [print_ast(field) for field in fields]
+        return " ".join(printed if "id" in printed else ["id", *printed])
+
+    def get_full_record(self, record_id):
+        """
+        Fetch one fulfillment order directly by id, without bulk operations or the search
+        index, with every selected connection fully paginated. Returns None if deleted.
+        """
+        document = parse(self.remove_fields_from_query(Context.get_unselected_fields(self.name)))
+        selections = (
+            document.definitions[0].selection_set.selections[0]
+            .selection_set.selections[0].selection_set.selections[0].selection_set.selections
+        )
+        query = (
+            "query fulfillmentOrderById($id: ID!) { node(id: $id) { "
+            f"... on FulfillmentOrder {{ {self._plain_fields(selections)} }} }} }}"
+        )
+        record = self.bulk_request(query, {"id": record_id}).get("node")
+        if record:
+            self._fill_connections(record, "FulfillmentOrder", selections)
+        return record
+
+    def _fill_connections(self, node, type_name, selections):
+        for field in selections:
+            node_selection = self._connection_selection(field)
+            if node_selection is None:
+                continue
+            name = field.name.value
+            items = self._fetch_connection(node["id"], type_name, name, node_selection)
+            for item in items:
+                self._fill_connections(item, NESTED_TYPES.get(name), node_selection.selections)
+            node[name] = items
+
+    def _fetch_connection(self, parent_id, parent_type, name, node_selection):
+        query = (
+            "query fulfillmentConnection($id: ID!, $after: String) { node(id: $id) { "
+            f"... on {parent_type} {{ {name}(first: {FULL_RECORD_PAGE_SIZE}, after: $after) {{ "
+            f"nodes {{ {self._plain_fields(node_selection.selections)} }} "
+            "pageInfo { hasNextPage endCursor } } } } }"
+        )
+        params = {"id": parent_id}
+        items = []
+        while True:
+            connection = ((self.bulk_request(query, params).get("node") or {}).get(name))
+            if connection is None:
+                raise ShopifyAPIError(f"Fulfillment {name} not found for {parent_id}")
+            items.extend(connection["nodes"])
+            page = connection["pageInfo"]
+            if not page["hasNextPage"]:
+                return items
+            cursor = page.get("endCursor")
+            if not cursor or cursor == params.get("after"):
+                raise ShopifyAPIError(f"Missing or repeated {name} cursor for {parent_id}")
+            params["after"] = cursor
 
     def get_locations_for_move(self, fulfillment_order_id):
         """Fetch the non-Node connection without an expensive nested selection."""
