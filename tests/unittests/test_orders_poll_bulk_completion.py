@@ -155,6 +155,18 @@ class TestPollBulkCompletion401Handling(unittest.TestCase):
         self.assertIs(arguments["groupObjects"].value, True)
         self.assertEqual(payload["variables"], {"query": query})
 
+    @patch("tap_shopify.streams.orders.requests.get")
+    def test_orders_parser_rejects_children_not_grouped_with_parent(self, mock_get):
+        response = MagicMock()
+        response.iter_lines.return_value = [
+            json.dumps({"id": "order-1"}).encode(),
+            json.dumps({"id": "line-2", "__parentId": "order-2"}).encode(),
+        ]
+        mock_get.return_value = response
+
+        with self.assertRaisesRegex(ShopifyAPIError, "Grouped orders bulk output is required"):
+            list(Orders().parse_bulk_jsonl("https://example.com/orders.jsonl"))
+
     @patch("tap_shopify.streams.orders.time")
     @patch("shopify.GraphQL")
     def test_completed_status_returns_result_url(self, mock_graphql, mock_time):

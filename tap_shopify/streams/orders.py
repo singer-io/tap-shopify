@@ -1212,6 +1212,13 @@ class Orders(Stream):
                 continue
             # Detect line item (child) or order (parent)
             if '__parentId' in rec:
+                current_order_id = current_order.get('id') if current_order else None
+                if rec['__parentId'] != current_order_id:
+                    raise ShopifyAPIError(
+                        "Grouped orders bulk output is required: child record "
+                        f"{rec.get('id')} references parent {rec['__parentId']}; "
+                        f"current order is {current_order_id}"
+                    )
                 if self.is_discount_application(rec):
                     # It's a discount application belonging to current_order
                     current_discount_applications.append(rec)
