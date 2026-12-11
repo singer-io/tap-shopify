@@ -377,7 +377,7 @@ class TestFulfillmentOrdersBulk(unittest.TestCase):
         bookmark = Context.state["bookmarks"]["fulfillment_orders"]
         self.assertEqual(bookmark["updatedAt"], "2026-01-01T02:00:00.000000Z")
         self.assertEqual(bookmark["hold"], {
-            "held_at": "2026-01-01T02:00:00.000000Z", "retries": 1,
+            "held_at": "2026-01-01T02:00:00.000000Z", "orders": {"lagged": 1},
         })
         self.assertNotIn("bulk_operation", bookmark)
 
@@ -421,7 +421,7 @@ class TestFulfillmentOrdersBulk(unittest.TestCase):
             list(self.stream.get_objects())
             bookmark = Context.state["bookmarks"]["fulfillment_orders"]
             self.assertEqual(bookmark["updatedAt"], "2026-01-01T02:00:00.000000Z")
-            self.assertEqual(bookmark["hold"]["retries"], run)
+            self.assertEqual(bookmark["hold"]["orders"], {"lagged": run})
         self.mock_sync()
         self.mock_missing_in_later_query()
         with patch("tap_shopify.streams.fulfillment_orders.LOGGER") as logger:
@@ -437,7 +437,7 @@ class TestFulfillmentOrdersBulk(unittest.TestCase):
 
     def exhausted_hold_state(self):
         Context.state["bookmarks"] = {"fulfillment_orders": {"hold": {
-            "held_at": "2026-01-01T02:00:00.000000Z", "retries": MAX_HOLD_RETRIES,
+            "held_at": "2026-01-01T02:00:00.000000Z", "orders": {"lagged": MAX_HOLD_RETRIES},
         }}}
 
     def test_recovered_orders_get_locations_for_move(self):
@@ -471,7 +471,7 @@ class TestFulfillmentOrdersBulk(unittest.TestCase):
             list(self.stream.get_objects())
         bookmark = Context.state["bookmarks"]["fulfillment_orders"]
         self.assertEqual(bookmark["updatedAt"], "2026-01-01T02:00:00.000000Z")
-        self.assertEqual(bookmark["hold"]["retries"], MAX_HOLD_RETRIES)
+        self.assertEqual(bookmark["hold"]["orders"], {"lagged": MAX_HOLD_RETRIES})
 
     def test_order_updated_past_window_end_is_not_recovered(self):
         self.mock_sync()
@@ -518,7 +518,7 @@ class TestFulfillmentOrdersBulk(unittest.TestCase):
             bookmark = Context.state["bookmarks"]["fulfillment_orders"]
             self.assertEqual(bookmark["updatedAt"], "2026-01-01T03:00:00.000000Z")
             self.assertEqual(bookmark["hold"], {
-                "held_at": "2026-01-01T03:00:00.000000Z", "retries": run,
+                "held_at": "2026-01-01T03:00:00.000000Z", "orders": {"lagged": run},
             })
         self.mock_sync()
         self.mock_missing_in_later_query()
@@ -539,17 +539,55 @@ class TestFulfillmentOrdersBulk(unittest.TestCase):
         self.assertNotIn("updatedAt", bookmark)
         self.assertNotIn("hold", bookmark)
 
-    def test_hold_retries_restart_when_held_value_moves(self):
-        Context.state["bookmarks"] = {"fulfillment_orders": {
-            "updatedAt": "2026-01-01T00:00:00.000000Z",
-            "hold": {"held_at": "2026-01-01T01:30:00.000000Z", "retries": MAX_HOLD_RETRIES},
-        }}
+    def mock_two_missing_in_later_query(self):
+        updated = {"lagged": "2026-01-01T02:00:00Z", "newer": "2026-01-01T01:30:00Z"}
+        self.stream.parse_bulk_jsonl.side_effect = [
+            iter([{"id": "kept", "updatedAt": "2026-01-01T01:00:00Z", "status": "OPEN"}] + [
+                {"id": key, "updatedAt": value, "status": "OPEN"} for key, value in updated.items()
+            ]),
+            iter([{"id": "kept", "updatedAt": "2026-01-01T01:00:00Z", "fulfillments": []}]),
+        ]
+        self.stream.get_current_updated_at.return_value = {
+            key: datetime.fromisoformat(value.replace("Z", "+00:00"))
+            for key, value in updated.items()
+        }
+
+    def test_new_mismatch_neither_inherits_nor_resets_another_orders_count(self):
+        Context.state["bookmarks"] = {"fulfillment_orders": {"hold": {
+            "held_at": "2026-01-01T02:00:00.000000Z", "orders": {"lagged": 2},
+        }}}
+        self.mock_sync()
+        self.mock_two_missing_in_later_query()
+        list(self.stream.get_objects())
+        bookmark = Context.state["bookmarks"]["fulfillment_orders"]
+        self.assertEqual(bookmark["hold"], {
+            "held_at": "2026-01-01T01:30:00.000000Z", "orders": {"lagged": 3, "newer": 1},
+        })
+        self.assertEqual(bookmark["updatedAt"], "2026-01-01T01:30:00.000000Z")
+
+    def test_exhausted_order_is_recovered_while_a_new_one_stays_held(self):
+        Context.state["bookmarks"] = {"fulfillment_orders": {"hold": {
+            "held_at": "2026-01-01T02:00:00.000000Z", "orders": {"lagged": MAX_HOLD_RETRIES},
+        }}}
+        self.mock_sync()
+        self.mock_two_missing_in_later_query()
+        records = list(self.stream.get_objects())
+        self.assertEqual([record["id"] for record in records], ["kept", "lagged"])
+        self.stream.get_full_record.assert_called_once_with("lagged")
+        bookmark = Context.state["bookmarks"]["fulfillment_orders"]
+        self.assertEqual(bookmark["hold"], {
+            "held_at": "2026-01-01T01:30:00.000000Z", "orders": {"newer": 1},
+        })
+
+    def test_resolved_order_drops_out_of_the_hold_counts(self):
+        Context.state["bookmarks"] = {"fulfillment_orders": {"hold": {
+            "held_at": "2026-01-01T01:30:00.000000Z", "orders": {"gone": 2},
+        }}}
         self.mock_sync()
         self.mock_missing_in_later_query()
         list(self.stream.get_objects())
-        self.assertEqual(Context.state["bookmarks"]["fulfillment_orders"]["hold"], {
-            "held_at": "2026-01-01T02:00:00.000000Z", "retries": 1,
-        })
+        self.assertEqual(Context.state["bookmarks"]["fulfillment_orders"]["hold"]["orders"],
+                         {"lagged": 1})
 
     def test_resume_from_saved_operations_holds_for_late_root(self):
         queries = self.stream.get_bulk_queries()

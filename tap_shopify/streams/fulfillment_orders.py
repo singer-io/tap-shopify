@@ -23,8 +23,9 @@ LOGGER = singer.get_logger()
 
 # Shopify rejects nodes(ids:) with more than 250 ids.
 MAX_NODES_PER_QUERY = 250
-# How many consecutive runs may hold the bookmark at the same value before moving on.
+# How many held runs an order may stay mismatched before it is fetched by id.
 MAX_HOLD_RETRIES = 3
+# Caps how many order ids a single log line lists.
 MAX_LOGGED_IDS = 20
 # Keeps each by-id connection page under Shopify's 1000-point query cost limit.
 FULL_RECORD_PAGE_SIZE = 50
@@ -53,9 +54,6 @@ class FulfillmentOrders(Stream):
         # scalar/object fields, the second one only `fulfillments` (already at the 5-connection
         # limit). `locationsForMove` is excluded because it does not implement Node and
         # cannot be exported in bulk; it is fetched per order in get_locations_for_move().
-        # Follow-up: the queries run sequentially. On API 2026-01+ Shopify allows 5 concurrent bulk
-        # queries per app per shop, so submitting them together would shrink the gap between
-        # them from hours to minutes and make cross-query mismatches much rarer (follow-up).
         groups = (
             {"merchantRequests", "fulfillmentOrdersForMerge"},
             {"fulfillments"},
@@ -424,57 +422,58 @@ class FulfillmentOrders(Stream):
                     ):
                         yield self.add_locations_for_move(json.loads(payload))
             bookmark.pop("bulk_operation", None)
-            held, exhausted = self.hold_bookmark(
-                bookmark, last_updated_at, query_end, mismatched,
-            )
-            if held:
-                return
+            hold, exhausted = self.plan_hold(bookmark, last_updated_at, query_end, mismatched)
+            # Recover before touching the hold state so a failed fetch is retried next run.
             yield from self.get_exhausted_records(exhausted)
+            if hold:
+                bookmark["hold"] = hold
+                self.update_bookmark(hold["held_at"])
+                return
             bookmark.pop("hold", None)
             self.update_bookmark(utils.strftime(query_end))
             last_updated_at = query_end
             pending = None
 
-    def hold_bookmark(self, bookmark, last_updated_at, query_end, mismatched):
+    def plan_hold(self, bookmark, last_updated_at, query_end, mismatched):
         """
-        Hold the bookmark at the earliest mismatched order so the next run fetches it again.
-        Returns (held, exhausted): exhausted lists the ids of orders that stayed mismatched
-        after MAX_HOLD_RETRIES held runs and must be fetched by id before advancing.
+        Decide what to do with orders the bulk queries returned inconsistently.
+        Returns (hold, exhausted): hold is the new bookmark["hold"] (None to advance to
+        query_end) and exhausted lists the orders still mismatched after MAX_HOLD_RETRIES
+        held runs, which must be fetched by id. Held runs are counted per order, so a new
+        mismatch neither inherits nor resets the count of another.
         Orders updated after the held bookmark are emitted again on the next run, so targets
         must upsert on the primary key (at-least-once delivery).
         """
-        if not mismatched:
-            return False, []
         # An order updated past query_end needs no hold; the next window covers it.
-        earliest = min(updated_at for _, updated_at in mismatched)
-        hold_at = min(query_end, max(last_updated_at, earliest))
-        if hold_at >= query_end:
-            return False, []
-        held_at = utils.strftime(hold_at)
-        previous = bookmark.get("hold") or {}
-        retries = 1
-        if previous.get("held_at") == held_at:
-            retries = previous.get("retries", 0) + 1
-        if retries > MAX_HOLD_RETRIES:
-            # Orders updated past query_end are covered by the next window.
-            exhausted = sorted(
-                record_id for record_id, updated_at in mismatched if updated_at < query_end
-            )
+        candidates = [
+            (record_id, updated_at) for record_id, updated_at in mismatched
+            if updated_at < query_end
+        ]
+        previous = (bookmark.get("hold") or {}).get("orders") or {}
+        runs = {record_id: previous.get(record_id, 0) + 1 for record_id, _ in candidates}
+        exhausted = sorted(
+            record_id for record_id, count in runs.items() if count > MAX_HOLD_RETRIES
+        )
+        if exhausted:
             LOGGER.warning(
                 "%s fulfillment orders still mismatched between bulk queries after %s "
-                "runs holding the bookmark at %s; fetching them by id (first %s ids: %s)",
-                len(exhausted), MAX_HOLD_RETRIES, held_at, MAX_LOGGED_IDS,
-                exhausted[:MAX_LOGGED_IDS],
+                "held runs; fetching them by id (first %s ids: %s)",
+                len(exhausted), MAX_HOLD_RETRIES, MAX_LOGGED_IDS, exhausted[:MAX_LOGGED_IDS],
             )
-            return False, exhausted
+        held = [(record_id, updated_at) for record_id, updated_at in candidates
+                if record_id not in exhausted]
+        if not held:
+            return None, exhausted
         LOGGER.warning(
             "%s fulfillment orders were missing from some bulk queries; "
             "holding the bookmark so the next run fetches them again (%s/%s)",
-            len(mismatched), retries, MAX_HOLD_RETRIES,
+            len(held), max(runs[record_id] for record_id, _ in held), MAX_HOLD_RETRIES,
         )
-        bookmark["hold"] = {"held_at": held_at, "retries": retries}
-        self.update_bookmark(held_at)
-        return True, []
+        hold_at = max(last_updated_at, min(updated_at for _, updated_at in held))
+        return {
+            "held_at": utils.strftime(hold_at),
+            "orders": {record_id: runs[record_id] for record_id, _ in held},
+        }, exhausted
 
     def add_locations_for_move(self, record):
         if "locationsForMove" not in Context.get_unselected_fields(self.name):
