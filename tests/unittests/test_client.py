@@ -8,7 +8,6 @@ import requests
 
 from tap_shopify.client import (
     ShopifyClient,
-    SHOPIFY_API_VERSION,
 )
 from tap_shopify.context import Context
 from tap_shopify.exceptions import ShopifyError, ShopifyUnauthorizedError
@@ -247,7 +246,7 @@ class TestReinitializeSession(unittest.TestCase):
 
         mock_session_cls.assert_called_once_with(
             "test-shop",
-            SHOPIFY_API_VERSION,
+            "2026-10",
             "my_token",
         )
         mock_activate.assert_called_once_with(mock_session_instance)

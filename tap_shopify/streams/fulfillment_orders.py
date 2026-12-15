@@ -15,6 +15,7 @@ from graphql.language import (
     ArgumentNode, FieldNode, NameNode, SelectionSetNode, StringValueNode, Visitor,
 )
 from singer import metrics, utils
+from tap_shopify.client import SHOPIFY_API_VERSION
 from tap_shopify.context import Context
 from tap_shopify.exceptions import BulkOperationInProgressError, ShopifyAPIError
 from tap_shopify.streams.base import Stream
@@ -110,7 +111,7 @@ class FulfillmentOrders(Stream):
         """Use the fulfillment API version for both submission and polling."""
         url = (
             f"https://{Context.config['shop']}.myshopify.com"
-            "/admin/api/2026-10/graphql.json"
+            f"/admin/api/{SHOPIFY_API_VERSION}/graphql.json"
         )
         for attempt in range(2):
             headers = {

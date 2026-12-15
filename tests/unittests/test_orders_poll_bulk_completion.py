@@ -23,6 +23,9 @@ import urllib.error
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
+from graphql import parse
+
+from tap_shopify import load_schemas
 from tap_shopify.context import Context
 from tap_shopify.exceptions import ShopifyAPIError
 from tap_shopify.streams.orders import Orders
@@ -56,7 +59,7 @@ def _op_response(status, url=_RESULT_URL):
 def _http_error(code):
     """Create a urllib.error.HTTPError with the given HTTP status code."""
     return urllib.error.HTTPError(
-        url="https://test.myshopify.com/admin/api/2025-07/graphql.json",
+        url="https://test.myshopify.com/admin/api/2026-10/graphql.json",
         code=code,
         msg="Unauthorized" if code == 401 else "Server Error",
         hdrs=MagicMock(get=MagicMock(return_value=None)),
@@ -105,6 +108,64 @@ class TestPollBulkCompletion401Handling(unittest.TestCase):
     # ------------------------------------------------------------------
     # Happy-path baseline
     # ------------------------------------------------------------------
+
+    def test_orders_does_not_request_removed_fulfillment_service_field(self):
+        with self.subTest(source="bulk query"):
+            self.assertFalse(
+                "permitsSkuSharing" in Orders().get_query(),
+                "Orders must not query the removed FulfillmentService.permitsSkuSharing field",
+            )
+        with self.subTest(source="discovery schema"):
+            service_properties = (
+                load_schemas()["orders"]["properties"]["fulfillments"]
+                ["items"]["properties"]["service"]["properties"]
+            )
+            self.assertNotIn("permitsSkuSharing", service_properties)
+
+    @patch("tap_shopify.streams.orders.requests.post")
+    def test_bulk_submission_uses_2026_10(self, mock_post):
+        Context.config["shop"] = "test"
+        mock_post.return_value.json.return_value = {"data": {"bulkOperationRunQuery": {}}}
+
+        result = Orders().submit_bulk_query("{ orders { edges { node { id } } } }")
+
+        self.assertEqual(
+            mock_post.call_args.args[0],
+            "https://test.myshopify.com/admin/api/2026-10/graphql.json",
+        )
+        self.assertEqual(
+            mock_post.call_args.kwargs["headers"]["X-Shopify-Access-Token"],
+            "original_token",
+        )
+        self.assertEqual(result, mock_post.return_value.json.return_value)
+
+    @patch("tap_shopify.streams.orders.requests.post")
+    def test_bulk_submission_requests_grouped_output(self, mock_post):
+        Context.config["shop"] = "test"
+        query = "{ orders { edges { node { id } } } }"
+
+        Orders().submit_bulk_query(query)
+
+        payload = mock_post.call_args.kwargs["json"]
+        mutation = parse(payload["query"])
+        bulk_operation = mutation.definitions[0].selection_set.selections[0]
+        arguments = {argument.name.value: argument.value for argument in bulk_operation.arguments}
+        self.assertIn("groupObjects", arguments)
+        self.assertEqual(arguments["groupObjects"].kind, "boolean_value")
+        self.assertIs(arguments["groupObjects"].value, True)
+        self.assertEqual(payload["variables"], {"query": query})
+
+    @patch("tap_shopify.streams.orders.requests.get")
+    def test_orders_parser_rejects_children_not_grouped_with_parent(self, mock_get):
+        response = MagicMock()
+        response.iter_lines.return_value = [
+            json.dumps({"id": "order-1"}).encode(),
+            json.dumps({"id": "line-2", "__parentId": "order-2"}).encode(),
+        ]
+        mock_get.return_value = response
+
+        with self.assertRaisesRegex(ShopifyAPIError, "Grouped orders bulk output is required"):
+            list(Orders().parse_bulk_jsonl("https://example.com/orders.jsonl"))
 
     @patch("tap_shopify.streams.orders.time")
     @patch("shopify.GraphQL")
