@@ -359,6 +359,18 @@ class FulfillmentOrders(Stream):
                     )
             database.commit()
 
+    def _append_previously_held_missing(self, database, missing, bookmark):
+        previous_hold = bookmark.get("hold") or {}
+        for held_id in previous_hold.get("orders") or {}:
+            if not database.execute(
+                "SELECT 1 FROM records WHERE id = ?", (held_id,),
+            ).fetchone():
+                missing.append((
+                    held_id, json.dumps({
+                        self.replication_key: previous_hold["held_at"],
+                    }),
+                ))
+
     def get_objects(self):
         queries = self.get_bulk_queries()
         query_hash = hashlib.sha256(json.dumps(queries).encode("utf-8")).hexdigest()
@@ -413,16 +425,7 @@ class FulfillmentOrders(Stream):
                         "SELECT id, payload FROM records WHERE parts != ? AND late = 0",
                         (len(queries),),
                     ).fetchall()
-                    previous_hold = bookmark.get("hold") or {}
-                    for held_id in previous_hold.get("orders") or {}:
-                        if not database.execute(
-                            "SELECT 1 FROM records WHERE id = ?", (held_id,),
-                        ).fetchone():
-                            missing.append((
-                                held_id, json.dumps({
-                                    self.replication_key: previous_hold["held_at"],
-                                }),
-                            ))
+                    self._append_previously_held_missing(database, missing, bookmark)
                     if missing:
                         mismatched.extend(
                             self.get_unconfirmed_departures(missing, query_end)
