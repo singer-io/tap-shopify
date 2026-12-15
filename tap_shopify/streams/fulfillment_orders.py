@@ -413,6 +413,16 @@ class FulfillmentOrders(Stream):
                         "SELECT id, payload FROM records WHERE parts != ? AND late = 0",
                         (len(queries),),
                     ).fetchall()
+                    previous_hold = bookmark.get("hold") or {}
+                    for held_id in previous_hold.get("orders") or {}:
+                        if not database.execute(
+                            "SELECT 1 FROM records WHERE id = ?", (held_id,),
+                        ).fetchone():
+                            missing.append((
+                                held_id, json.dumps({
+                                    self.replication_key: previous_hold["held_at"],
+                                }),
+                            ))
                     if missing:
                         mismatched.extend(
                             self.get_unconfirmed_departures(missing, query_end)
