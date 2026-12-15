@@ -6,6 +6,9 @@
   * Remove the unsupported `fulfillments[].service.permitsSkuSharing` field from the orders query and schema. Regenerate saved catalogs to reflect this field removal. [#267](https://github.com/singer-io/tap-shopify/pull/267)
   * Upgrade `graphql-core` to 3.2.12 to address CVE-2026-75507 and CVE-2026-75508.
 
+### 3.14.1
+  * Bump `graphql-core` to 3.2.14 to fix CVE-2026-75507 and CVE-2026-75508
+
 ### 3.14.0
   * Add `refundShippingLines` to `order_refunds`, fetched with a separate `nodes(ids:)` query to keep the refunds query under Shopify's 1000-point cost limit [#261](https://github.com/singer-io/tap-shopify/pull/261)
 
