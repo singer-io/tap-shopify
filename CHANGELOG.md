@@ -2,7 +2,8 @@
 
 ### 3.14.2
   * Fix `transactions` stream dropping transactions created before their parent order (older than the bookmark); remove client-side `createdAt` filter
-  * Add `order_updated_at` bookmark to `transactions` so the parent-order window advances each sync and older transactions are not re-emitted without a further order update
+  * `transactions` now tracks its parent orders in an `order_window` bookmark: the cursor follows the newest order `updatedAt` seen, each sync re-reads the last hour before it to allow for Shopify's search-index delay, and orders already emitted in that hour are remembered so they are not re-emitted without a further order update
+  * To replay `transactions` history, rewind its `createdAt` bookmark (or remove `order_window`); the order window then restarts from `createdAt`
 
 ### 3.14.1
   * Bump `graphql-core` to 3.2.14 to fix CVE-2026-75507 and CVE-2026-75508

@@ -59,10 +59,6 @@ class StartDateTest(BaseTapTest):
         expected_replication_method.pop("abandoned_checkouts")
         expected_replication_method.pop("orders")
         expected_replication_method.pop("fulfillment_orders")
-        # transactions is windowed on the parent order's updated_at, not the transaction's own
-        # createdAt, so a later-start_date sync can still emit transactions older than start_date
-        # whenever their order is touched again (see tap_shopify/streams/transactions.py).
-        expected_replication_method.pop("transactions")
         incremental_streams = {key for key, value in expected_replication_method.items()
                                if value == self.INCREMENTAL}
 
@@ -147,6 +143,13 @@ class StartDateTest(BaseTapTest):
                 # get start dates for both syncs
                 first_sync_start_date = self.get_properties()["start_date"]
                 second_sync_start_date = self.start_date
+
+                # transactions is selected by the parent order's updated_at, not the
+                # transaction's own createdAt, so a sync can emit transactions older than its
+                # start_date whenever their order was updated after it (SUPPORT-12618). The
+                # count and primary-key checks above still apply.
+                if stream == "transactions":
+                    continue
 
                 for start_date, target_mark in zip((first_sync_start_date, second_sync_start_date), (first_sync_target_mark, second_sync_target_mark)):
                     target_value = next(iter(target_mark.values()))  # there should be only one
