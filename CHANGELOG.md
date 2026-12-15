@@ -1,5 +1,8 @@
 # Changelog
 
+### 3.14.2
+  * Fix `fulfillment_orders` sync failing with `Fulfillment bulk query roots changed; retry window`: orders missing from a later bulk query are re-fetched by ID and skipped only if they were updated after the window end; otherwise (e.g. search index lag) the bookmark is held at the earliest such order so the next run fetches it again. A hold is counted per order; an order still mismatched after 3 held runs is fetched directly by id (no bulk operation or search index, connections fully paginated) and emitted. Because a hold re-reads the window, records updated after the held bookmark can be emitted again on the next run (at-least-once delivery; targets should upsert on the primary key) [#264](https://github.com/singer-io/tap-shopify/pull/264)
+
 ### 3.14.1
   * Bump `graphql-core` to 3.2.14 to fix CVE-2026-75507 and CVE-2026-75508
 
