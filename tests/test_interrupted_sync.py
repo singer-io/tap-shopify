@@ -4,9 +4,16 @@ Test tap successfully resumes after interrupted sync without missing any records
 import random
 
 from datetime import datetime as dt
+from datetime import timedelta
 
+from dateutil.parser import parse as parse_datetime
 from tap_tester import menagerie, connections, runner, LOGGER
 from base import BaseTapTest
+
+
+# The transactions stream re-reads this much before its parent-order cursor on every sync
+# (LOOKBACK_WINDOW in tap_shopify/streams/transactions.py).
+TRANSACTIONS_LOOKBACK = timedelta(hours=1)
 
 
 class InterruptedSyncTest(BaseTapTest):
@@ -86,13 +93,26 @@ class InterruptedSyncTest(BaseTapTest):
         completed_streams = stream_groups.get('completed')
         yet_to_be_synced_streams = stream_groups.get('yet_to_be_synced')
 
+        transactions_state = dict(first_sync_state.get('bookmarks').get('transactions') or {})
+        if 'createdAt' in transactions_state:
+            # The first sync's state is a *completed* one: its order_window cursor sits at the
+            # newest order and remembers the orders already emitted, so a resume from it emits
+            # nothing. A truly interrupted sync stops before its last window is checkpointed,
+            # so the cursor lags behind. Simulate that: rewind the cursor to the createdAt
+            # bookmark with no orders remembered, leaving the resumed sync orders to fetch.
+            transactions_state['order_window'] = {
+                'bookmark': transactions_state['createdAt'],
+                'updated_at': transactions_state['createdAt'],
+                'synced': {},
+            }
+
         base_state = {'bookmarks':
                      {'currently_sync_stream': currently_syncing_stream,
                       'customers': first_sync_state.get('bookmarks').get('customers'),
                       'orders': first_sync_state.get('bookmarks').get('orders'),
                       'collections': first_sync_state.get('bookmarks').get('collections'),
                       'products': first_sync_state.get('bookmarks').get('products'),
-                      'transactions': first_sync_state.get('bookmarks').get('transactions')
+                      'transactions': transactions_state
                       }}
 
         # remove yet to be synced streams from base state and then set new state
@@ -178,8 +198,14 @@ class InterruptedSyncTest(BaseTapTest):
                 # verify the resuming bookmark is greater or equal than 1st sync bookmark
                 self.assertGreaterEqual(resuming_bookmark_value, first_bookmark_value)
 
+                # 'transactions' records are selected by the parent order's updated_at, and a transaction
+                # can be older than the bookmark (created before its order), so the record-vs-bookmark
+                # checks below do not apply to it (SUPPORT-12618).
+                check_records_vs_bookmark = stream != 'transactions'
+
                 # verify oldest record from resuming sync respects bookmark from previous sync
-                if stream in new_state['bookmarks'].keys() and resuming_sync_messages:
+                if (check_records_vs_bookmark and stream in new_state['bookmarks'].keys()
+                        and resuming_sync_messages):
                     # if metafields owner_resource != 'shop' resuming_sync_messages can be empty
                     actual_oldest_resuming_replication_date = min(
                         self.parse_date(record.get(replication_key))
@@ -203,10 +229,36 @@ class InterruptedSyncTest(BaseTapTest):
                     self.assertEqual(first_sync_records_after_bookmark, filtered_resuming_records,
                                      msg="Incorrect data in the resuming sync")
 
+                # 'transactions' resumes on its parent orders, so compare record sets by order:
+                # the resumed sync must emit exactly the first-sync transactions whose order
+                # was updated at or after the simulated order cursor minus the lookback.
+                if stream == 'transactions' and stream in new_state['bookmarks'].keys():
+                    order_window = new_state['bookmarks'][stream]['order_window']
+                    window_start = (parse_datetime(order_window['updated_at'])
+                                    - TRANSACTIONS_LOOKBACK)
+                    order_updated_at = {
+                        record['data']['id']: parse_datetime(record['data']['updatedAt'])
+                        for record in first_sync_records.get('orders', {}).get('messages', [])
+                        if record.get('action') == 'upsert'}
+
+                    first_sync_ids = {record['id'] for record in first_sync_messages}
+                    expected_resuming_ids = {
+                        record['id'] for record in first_sync_messages
+                        if record['order']['id'] in order_updated_at
+                        and order_updated_at[record['order']['id']] >= window_start}
+                    resuming_ids = {record['id'] for record in resuming_sync_messages}
+
+                    self.assertTrue(expected_resuming_ids,
+                                    msg="No transactions expected in the resuming sync; "
+                                        "the comparison below would be vacuous")
+                    # intersect with the first sync to ignore transactions added after it
+                    self.assertSetEqual(resuming_ids & first_sync_ids, expected_resuming_ids,
+                                        msg="Incorrect transactions in the resuming sync")
+
                 for record in resuming_sync_messages:
                     replication_key_value = record.get(replication_key)
                     # this assertion is only for completed and interrupted streams
-                    if stream in new_state['bookmarks'].keys():
+                    if check_records_vs_bookmark and stream in new_state['bookmarks'].keys():
                         # verify 2nd sync rep key value is greater or equal to 1st sync bookmarks
                         msg = "Resuming sync records do not respect the previous bookmark"
                         self.assertGreaterEqual(replication_key_value, simulated_bookmark_value,

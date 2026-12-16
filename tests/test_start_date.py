@@ -144,6 +144,13 @@ class StartDateTest(BaseTapTest):
                 first_sync_start_date = self.get_properties()["start_date"]
                 second_sync_start_date = self.start_date
 
+                # transactions is selected by the parent order's updated_at, not the
+                # transaction's own createdAt, so a sync can emit transactions older than its
+                # start_date whenever their order was updated after it (SUPPORT-12618). The
+                # count and primary-key checks above still apply.
+                if stream == "transactions":
+                    continue
+
                 for start_date, target_mark in zip((first_sync_start_date, second_sync_start_date), (first_sync_target_mark, second_sync_target_mark)):
                     target_value = next(iter(target_mark.values()))  # there should be only one
 
