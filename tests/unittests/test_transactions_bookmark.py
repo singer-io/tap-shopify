@@ -151,7 +151,7 @@ class TestOrderWindow(TransactionsTestCase):
         self.assertEqual(self.state["order_window"], {
             "bookmark": "2025-03-24T10:00:00.000000Z",
             "updated_at": "2025-03-24T10:00:00.000000Z",
-            "synced": {"o1": "2025-03-24T10:00:00Z"},
+            "synced": {"o1": ["2025-03-24T10:00:00Z", 1]},
         })
 
     def test_order_cursor_does_not_move_when_no_order_is_returned(self):
@@ -176,6 +176,29 @@ class TestOrderWindow(TransactionsTestCase):
         shop.orders = [_order("o1", "2025-03-25T09:00:00Z",
                               ("t1", "2025-03-24T10:00:00Z"), ("t2", "2025-03-25T09:00:00Z"))]
         self.assertEqual(self.sync(shop, now="2025-03-26T00:00:00Z"), ["t1", "t2"])
+
+    def test_transaction_visible_after_its_order_was_read_is_emitted(self):
+        """Shopify can expose an order before its child transaction: the order is read
+        with an incomplete list, and the transaction appears without updatedAt moving."""
+        shop = FakeShop([_order("o1", "2025-03-24T10:00:00Z", ("t1", "2025-03-24T09:59:58Z"))])
+        self.assertEqual(self.sync(shop, now="2025-03-24T10:00:30Z"), ["t1"])
+
+        # t2 becomes visible; the order's updatedAt is unchanged.
+        shop.orders = [_order("o1", "2025-03-24T10:00:00Z",
+                              ("t1", "2025-03-24T09:59:58Z"), ("t2", "2025-03-24T10:00:00Z"))]
+        self.assertEqual(self.sync(shop, now="2025-03-24T10:30:00Z"), ["t1", "t2"])
+        self.assertEqual(self.state["order_window"]["synced"],
+                         {"o1": ["2025-03-24T10:00:00Z", 2]})
+        self.assertEqual(self.sync(shop, now="2025-03-24T11:00:00Z"), [])
+
+    def test_synced_entries_in_an_unknown_shape_are_dropped(self):
+        self.state["order_window"] = {
+            "bookmark": self.BOOKMARK, "updated_at": "2025-03-24T10:00:00.000000Z",
+            "synced": {"o1": "2025-03-24T10:00:00Z"}}
+        shop = FakeShop([_order("o1", "2025-03-24T10:00:00Z", ("t1", "2025-03-24T10:00:00Z"))])
+        self.assertEqual(self.sync(shop), ["t1"])
+        self.assertEqual(self.state["order_window"]["synced"],
+                         {"o1": ["2025-03-24T10:00:00Z", 1]})
 
     def test_order_indexed_late_within_lookback_is_emitted_by_next_sync(self):
         """Shopify's search index lags: an order missing from one sync must not be lost."""
@@ -210,7 +233,7 @@ class TestOrderWindow(TransactionsTestCase):
         ])
         self.sync(shop)
         self.assertEqual(self.state["order_window"]["synced"], {
-            "o2": "2025-03-24T09:30:00Z", "o3": "2025-03-24T10:00:00Z"})
+            "o2": ["2025-03-24T09:30:00Z", 1], "o3": ["2025-03-24T10:00:00Z", 1]})
 
     def test_synced_orders_are_capped_and_overflow_is_re_emitted_not_skipped(self):
         shop = FakeShop([
@@ -233,7 +256,7 @@ class TestOrderWindow(TransactionsTestCase):
         self.assertEqual(emitted, [f"t{n}" for n in range(10, 20)])
         # Only the two newest orders are remembered, keyed by their numeric id.
         self.assertEqual(self.state["order_window"]["synced"], {
-            "18": "2025-03-24T09:18:00Z", "19": "2025-03-24T09:19:00Z"})
+            "18": ["2025-03-24T09:18:00Z", 1], "19": ["2025-03-24T09:19:00Z", 1]})
 
     def test_legacy_order_updated_at_key_is_ignored_and_removed(self):
         self.state["order_updated_at"] = "2025-03-24T23:00:00.000000Z"
@@ -330,7 +353,7 @@ class TestInterruptedSync(TransactionsTestCase):
         self.assertEqual(self.state["order_window"], {
             "bookmark": "2025-01-20T10:00:00.000000Z",
             "updated_at": "2025-01-20T10:00:00.000000Z",
-            "synced": {"o3": "2025-01-20T09:30:00Z", "o4": "2025-01-20T10:00:00Z"},
+            "synced": {"o3": ["2025-01-20T09:30:00Z", 1], "o4": ["2025-01-20T10:00:00Z", 1]},
         })
 
         self.shop.fail_on_call = None

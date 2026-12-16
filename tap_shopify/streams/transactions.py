@@ -12,7 +12,9 @@ LOGGER = singer.get_logger()
 # LOOKBACK_WINDOW before the cursor. An order that surfaces later than that is not
 # picked up until it is updated again (or the stream is reset).
 # The lookback also covers Shopify updating the parent order shortly before its child
-# transactions, which the previous one-minute overlap was there for.
+# transactions become visible, which the previous one-minute overlap was there for: an
+# order read inside the lookback is emitted again if its transaction count has changed,
+# even when its updatedAt has not.
 LOOKBACK_WINDOW = timedelta(hours=1)
 # Upper bound on the orders remembered in state for the lookback. Beyond it, the oldest
 # entries are forgotten: those orders are re-emitted (deduplicated downstream on the
@@ -37,10 +39,13 @@ class Transactions(Stream):
                         from createdAt. Removing order_window has the same effect.
             updated_at  max order updatedAt seen so far; the next sync starts
                         LOOKBACK_WINDOW before it.
-            synced      {order id: updatedAt} for orders inside the lookback that were
-                        already emitted, so re-reading the lookback does not re-emit
-                        an order that has not changed. Ids are stored without the
-                        "gid://shopify/Order/" prefix to keep state small.
+            synced      {order id: [updatedAt, transaction count]} for orders inside
+                        the lookback that were already emitted, so re-reading the
+                        lookback does not re-emit an order that has not changed. The
+                        count catches a transaction that becomes visible after its
+                        order was read without the order's updatedAt changing. Ids are
+                        stored without the "gid://shopify/Order/" prefix to keep state
+                        small.
     """
 
     name = "transactions"
@@ -66,15 +71,20 @@ class Transactions(Stream):
         createdAt bookmark that was changed since the window was saved.
 
         Returns:
-            tuple: (datetime order cursor, dict of order id -> updatedAt)
+            tuple: (datetime order cursor, dict of order id -> [updatedAt, count])
         """
         stream_state = Context.state.get("bookmarks", {}).get(self.name, {})
         window = stream_state.get(self.order_window_key)
 
         if isinstance(window, dict) and window.get("updated_at"):
             if window.get("bookmark") == stream_state.get(self.replication_key):
-                return (utils.strptime_with_tz(window["updated_at"]),
-                        dict(window.get("synced") or {}))
+                # Entries in any other shape are dropped, which only means those
+                # orders are emitted again.
+                synced = {
+                    order_id: entry
+                    for order_id, entry in (window.get("synced") or {}).items()
+                    if isinstance(entry, list) and len(entry) == 2}
+                return utils.strptime_with_tz(window["updated_at"]), synced
             LOGGER.info(
                 "transactions: %s bookmark changed since %s was saved; "
                 "restarting the order window from the %s bookmark",
@@ -89,10 +99,10 @@ class Transactions(Stream):
         LOOKBACK_WINDOW of the cursor), capped at the MAX_SYNCED_ORDERS newest.
         """
         cutoff = order_cursor - LOOKBACK_WINDOW
-        kept = [(utils.strptime_with_tz(updated_at), order_id, updated_at)
-                for order_id, updated_at in synced_orders.items()]
+        kept = [(utils.strptime_with_tz(entry[0]), order_id, entry)
+                for order_id, entry in synced_orders.items()]
         kept = sorted(item for item in kept if item[0] >= cutoff)
-        return {order_id: updated_at for _, order_id, updated_at in kept[-MAX_SYNCED_ORDERS:]}
+        return {order_id: entry for _, order_id, entry in kept[-MAX_SYNCED_ORDERS:]}
 
     def write_bookmarks(self, created_at, order_cursor, synced_orders):
         """
@@ -146,8 +156,9 @@ class Transactions(Stream):
 
         Orders are read in `updated_at` windows of date_window_size days, starting
         LOOKBACK_WINDOW before the order cursor. Every transaction of an order is
-        emitted, unless the order was already emitted at the same updatedAt (the
-        lookback re-reading it). Both bookmarks are written after each window, so an
+        emitted, unless the order was already emitted with the same updatedAt and
+        the same number of transactions (the lookback re-reading it). Both bookmarks
+        are written after each window, so an
         interrupted sync resumes from the last completed window.
 
         Yields:
@@ -179,26 +190,30 @@ class Transactions(Stream):
                     order_updated_at = node.get("updatedAt")
                     # "gid://shopify/Order/123" -> "123"
                     order_id = (node.get("id") or "").rsplit("/", 1)[-1]
+                    child_objects = node.get(self.child_data_key, [])
+                    synced_entry = [order_updated_at, len(child_objects)]
 
                     if order_updated_at:
                         max_order_updated_at = max(
                             max_order_updated_at, utils.strptime_with_tz(order_updated_at))
-                        # Already emitted at this exact updatedAt by an earlier window or
-                        # sync: this is the lookback re-reading an unchanged order.
-                        if order_id and synced_orders.get(order_id) == order_updated_at:
+                        # Already emitted with this updatedAt and this many transactions
+                        # by an earlier window or sync: this is the lookback re-reading
+                        # an unchanged order. A different count means a transaction
+                        # became visible after the order was read, so emit it again.
+                        if order_id and synced_orders.get(order_id) == synced_entry:
                             continue
 
                     # Emit every transaction of the order. Do not filter on the
                     # transaction's own createdAt: a transaction can predate its parent
                     # order (e.g. payment-first flows), so the createdAt bookmark may
                     # already be past it when the order becomes visible.
-                    for child_obj in node.get(self.child_data_key, []):
+                    for child_obj in child_objects:
                         replication_value = utils.strptime_with_tz(child_obj[self.replication_key])
                         current_bookmark = max(current_bookmark, replication_value)
                         yield self.transform_object(child_obj)
 
                     if order_id and order_updated_at:
-                        synced_orders[order_id] = order_updated_at
+                        synced_orders[order_id] = synced_entry
                         # Orders arrive sorted by updatedAt, so anything that has fallen
                         # out of the lookback can be dropped as we go; this keeps a long
                         # historical window from holding every order in memory.
