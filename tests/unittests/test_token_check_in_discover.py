@@ -22,6 +22,29 @@ def unauthorized_access_raiser():
 def connection_error_raiser():
     raise pyactiveresource.connection.ConnectionError
 
+class TestInitializeShopifyClient(unittest.TestCase):
+    @mock.patch("tap_shopify.shopify.Shop.current")
+    @mock.patch("tap_shopify.shopify.Shop.set_timeout")
+    @mock.patch("tap_shopify.shopify.ShopifyResource.activate_session")
+    @mock.patch("tap_shopify.shopify.Session")
+    def test_initial_session_uses_2026_10(
+            self, mocked_session, mocked_activate, mocked_timeout, mocked_shop):
+        for credentials, expected_token in [
+                ({"api_key": "legacy"}, "legacy"),
+                ({"access_token": "oauth", "api_key": "legacy"}, "oauth")]:
+            with self.subTest(credentials=list(credentials)):
+                mocked_session.reset_mock()
+                mocked_activate.reset_mock()
+                mocked_timeout.reset_mock()
+                with mock.patch.object(
+                        tap_shopify.Context, "config",
+                        {"shop": "test", "request_timeout": 60, **credentials}):
+                    result = tap_shopify.initialize_shopify_client()
+                mocked_session.assert_called_once_with("test", "2026-10", expected_token)
+                mocked_activate.assert_called_once_with(mocked_session.return_value)
+                mocked_timeout.assert_called_once_with(60)
+                self.assertEqual(result, mocked_shop.return_value.attributes)
+
 @mock.patch('tap_shopify.utils.parse_args')
 @mock.patch('tap_shopify.discover', side_effect=tap_shopify.discover)
 @mock.patch("builtins.print")
