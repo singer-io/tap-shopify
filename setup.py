@@ -20,7 +20,7 @@ setup(
     ],
     extras_require={
         'dev': [
-            'pylint==3.3.6',
+            'pylint==4.0.9',
             'ipdb',
             'requests==2.34.2',
             'nose',
