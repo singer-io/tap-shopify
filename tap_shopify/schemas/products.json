@@ -157,45 +157,51 @@
       ]
     },
     "compareAtPriceRange": {
-      "maxVariantCompareAtPrice": {
-        "type": [
-          "null",
-          "object"
-        ],
-        "properties": {
-          "amount": {
-            "type": [
-              "null",
-             "string"
-            ],
-            "format": "singer.decimal"
-          },
-          "currencyCode": {
-            "type": [
-              "null",
-              "string"
-            ]
+      "type": [
+        "null",
+        "object"
+      ],
+      "properties": {
+        "maxVariantCompareAtPrice": {
+          "type": [
+            "null",
+            "object"
+          ],
+          "properties": {
+            "amount": {
+              "type": [
+                "null",
+                "string"
+              ],
+              "format": "singer.decimal"
+            },
+            "currencyCode": {
+              "type": [
+                "null",
+                "string"
+              ]
+            }
           }
-        }
-      },
-      "minVariantCompareAtPrice": {
-        "type": [
-          "null",
-          "object"
-        ],
-        "properties": {
-          "amount": {
-            "type": [
-              "null",
-             "string"
-            ],
-            "format": "singer.decimal"
-          },
-          "currencyCode": {
-            "type": [
-              "null",
-              "string"
-            ]
+        },
+        "minVariantCompareAtPrice": {
+          "type": [
+            "null",
+            "object"
+          ],
+          "properties": {
+            "amount": {
+              "type": [
+                "null",
+                "string"
+              ],
+              "format": "singer.decimal"
+            },
+            "currencyCode": {
+              "type": [
+                "null",
+                "string"
+              ]
+            }
           }
         }
       }
