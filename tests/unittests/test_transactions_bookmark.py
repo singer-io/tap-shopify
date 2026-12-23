@@ -90,6 +90,17 @@ class TransactionsTestCase(unittest.TestCase):
         return Context.state["bookmarks"]["transactions"]
 
 
+class TestTransactionsQuery(unittest.TestCase):
+    """The query must not cap the number of transactions read per order."""
+
+    def test_transactions_are_requested_without_a_size_limit(self):
+        # `Order.transactions` is a plain list with no cursor, so a `first` argument
+        # would silently drop the transactions beyond it.
+        query = Transactions().get_query()
+        self.assertRegex(query, r"\btransactions\s*\{")
+        self.assertNotRegex(query, r"\btransactions\s*\(")
+
+
 class TestTransactionsLateArrival(TransactionsTestCase):
     """SUPPORT-12618: a transaction created before its parent order must not be dropped."""
 
@@ -125,7 +136,7 @@ class TestTransactionsLateArrival(TransactionsTestCase):
     def test_order_fields_survive_field_selection(self):
         # Field selection only prunes the transaction's own fields.
         query = Transactions().remove_fields_from_query(["id", "order", "kind"])
-        order_selection = query[query.index("node {"):query.index("transactions(")]
+        order_selection = query[query.index("node {"):query.index("transactions {")]
         self.assertIn("id", order_selection)
         self.assertIn("updatedAt", order_selection)
 

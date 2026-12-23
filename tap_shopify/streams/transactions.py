@@ -242,8 +242,9 @@ class Transactions(Stream):
         Returns query for fetching transactions.
 
         Note:
-            Shopify has a limit of 100 transactions per order as per shopify support.
-            To be on the safer side, we are limiting the transactions to 250.
+            `Order.transactions` is a plain list, not a paginated connection, and its
+            `first` argument only truncates the result. It is requested without `first`
+            so that every transaction on the order is returned.
 
             The order's own `id` and `updatedAt` drive the order window (see
             get_objects). They are not part of the transaction record and are not
@@ -259,7 +260,7 @@ class Transactions(Stream):
                 node {
                     id
                     updatedAt
-                    transactions(first: 250) {
+                    transactions {
                     accountNumber
                     amountRoundingSet {
                         presentmentMoney {
