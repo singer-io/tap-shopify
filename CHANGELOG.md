@@ -1,7 +1,12 @@
 # Changelog
 
-### 3.14.2
+### 3.15.1
   * Fix `fulfillment_orders` sync failing with `Fulfillment bulk query roots changed; retry window`: orders missing from a later bulk query are re-fetched by ID and skipped only if they were updated after the window end; otherwise (e.g. search index lag) the bookmark is held at the earliest such order so the next run fetches it again. A hold is counted per order; an order still mismatched after 3 held runs is fetched directly by id (no bulk operation or search index, connections fully paginated) and emitted. Because a hold re-reads the window, records updated after the held bookmark can be emitted again on the next run (at-least-once delivery; targets should upsert on the primary key) [#264](https://github.com/singer-io/tap-shopify/pull/264)
+
+### 3.15.0
+  * Upgrade all streams to Shopify Admin API version `2026-10`, sharing a single version constant across initial sessions, token refreshes, and bulk requests.
+  * Explicitly request `groupObjects: true` for orders bulk queries. Shopify changed the default to `false` in API version `2026-01`; the orders parser requires grouped output to associate line items and discounts with their parent. Shopify warns grouping slows bulk operations and increases timeout risk, so monitor failures on large data windows.
+  * Remove the unsupported `fulfillments[].service.permitsSkuSharing` field from the orders query and schema. Regenerate saved catalogs to reflect this field removal. [#267](https://github.com/singer-io/tap-shopify/pull/267)
 
 ### 3.14.1
   * Bump `graphql-core` to 3.2.14 to fix CVE-2026-75507 and CVE-2026-75508
