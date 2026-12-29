@@ -2,7 +2,9 @@ import unittest
 from unittest.mock import patch
 import json
 from graphql import parse, FieldNode, SelectionSetNode
+from jsonschema import Draft4Validator
 from pathlib import Path
+from tap_shopify import discover
 from tap_shopify.streams.orders import Orders
 from tap_shopify.streams.transactions import Transactions
 from tap_shopify.streams.inventory_levels import InventoryLevels
@@ -11,6 +13,28 @@ from tap_shopify.streams.base import Stream
 from textwrap import dedent
 
 SCHEMA_PATH = Path("tap_shopify/schemas/orders.json")
+
+
+class TestProductsPriceRangeSchema(unittest.TestCase):
+    @patch("tap_shopify.has_read_users_access", return_value=True)
+    @patch("tap_shopify.initialize_shopify_client")
+    def test_discovery_exposes_nullable_price_range_with_nested_money(self, _client, _scope):
+        catalog = discover()
+        products = next(stream for stream in catalog["streams"] if stream["stream"] == "products")
+        price_range = products["schema"]["properties"]["compareAtPriceRange"]
+        self.assertEqual(price_range["type"], ["null", "object"])
+        self.assertEqual(
+            set(price_range["properties"]),
+            {"maxVariantCompareAtPrice", "minVariantCompareAtPrice"},
+        )
+        validator = Draft4Validator(price_range)
+        amount = {"amount": "10.00", "currencyCode": "USD"}
+        valid = {"minVariantCompareAtPrice": amount, "maxVariantCompareAtPrice": amount}
+        self.assertTrue(validator.is_valid(None))
+        self.assertTrue(validator.is_valid(valid))
+        self.assertFalse(validator.is_valid("10.00"))
+        self.assertFalse(validator.is_valid({"minVariantCompareAtPrice": {"amount": 10}}))
+
 
 def load_schema_fields(schema, prefix=""):
     """Recursively extract schema field paths."""

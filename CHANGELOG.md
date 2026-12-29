@@ -1,5 +1,8 @@
 # Changelog
 
+### 3.15.1
+  * Fix the products `compareAtPriceRange` schema to allow null and describe its nested prices. Regenerate saved catalogs to use the corrected schema. [#271](https://github.com/singer-io/tap-shopify/pull/271)
+
 ### 3.15.0
   * Upgrade all streams to Shopify Admin API version `2026-10`, sharing a single version constant across initial sessions, token refreshes, and bulk requests.
   * Explicitly request `groupObjects: true` for orders bulk queries. Shopify changed the default to `false` in API version `2026-01`; the orders parser requires grouped output to associate line items and discounts with their parent. Shopify warns grouping slows bulk operations and increases timeout risk, so monitor failures on large data windows.
