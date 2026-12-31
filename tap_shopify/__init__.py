@@ -14,7 +14,7 @@ from singer import utils
 from singer import metadata
 from singer import Transformer
 from tap_shopify.context import Context
-from tap_shopify.client import ShopifyClient, SHOPIFY_API_VERSION
+from tap_shopify.client import ShopifyClient, SHOPIFY_API_VERSION, needs_client
 from tap_shopify.exceptions import ShopifyError, ShopifyAPIError, ShopifyUnauthorizedError
 from tap_shopify.streams.base import shopify_error_handling, get_request_timeout
 
@@ -280,8 +280,9 @@ def main():
         Context.config = args.config
         Context.state = args.state
 
-        if 'client_id' in Context.config:
-            # Initialize the ShopifyClient for token management (client credentials mode)
+        if needs_client(Context.config):
+            # Initialize the ShopifyClient for token management (client credentials
+            # or rotating refresh token mode)
             Context.client = ShopifyClient(
                 config_path=args.config_path,
                 config=Context.config
